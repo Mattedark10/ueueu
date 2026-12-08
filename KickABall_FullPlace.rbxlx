@@ -1,0 +1,435 @@
+<?xml version="1.0" encoding="utf-8"?>
+<roblox version="4">
+<Item class="DataModel">
+<Properties><string name="Name">Kick A Ball</string></Properties>
+<Item class="Workspace"><Properties><string name="Name">Workspace</string></Properties></Item><Item class="ServerScriptService"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script"><Properties><string name="Name">KickABallServer</string><ProtectedString name="Source">-- Kick A Ball: server bootstrap
+-- Place in ServerScriptService as Script named KickABallServer.
+-- Generates the world, remotes, economy, eggs, pets, upgrades, zones and safe starter persistence.
+-- Fresh-project key only. Do not reuse this save key if integrating an existing game without migration review.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
+local Debris = game:GetService("Debris")
+
+local CONFIG = {
+    DataStoreName = "KickABall_PlayerData_v1",
+    StartingCash = 100,
+    StartingPower = 1,
+    StartingLuck = 1,
+    KickCooldown = 1.1,
+    BaseKickReward = 2,
+    BaseKickPowerGain = 1,
+    PetEquipLimit = 3,
+    MaxKickDistance = 250,
+    AutosaveSeconds = 60,
+}
+local Store = DataStoreService:GetDataStore(CONFIG.DataStoreName)
+
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for k,v in pairs(props or {}) do obj[k] = v end
+    obj.Parent = parent
+    return obj
+end
+local function part(parent, name, size, cf, color, material)
+    return make("Part", parent, {Name=name, Size=size, CFrame=cf, Anchored=true,
+        TopSurface=Enum.SurfaceType.Smooth, BottomSurface=Enum.SurfaceType.Smooth,
+        Color=color, Material=material or Enum.Material.SmoothPlastic})
+end
+local function billboard(parent, text, offset)
+    local gui = make("BillboardGui", parent, {Size=UDim2.fromOffset(240,60), StudsOffset=offset or Vector3.new(0,4,0), AlwaysOnTop=true})
+    make("TextLabel", gui, {Size=UDim2.fromScale(1,1), BackgroundTransparency=1, Text=text,
+        TextScaled=true, Font=Enum.Font.GothamBlack, TextColor3=Color3.new(1,1,1),
+        TextStrokeTransparency=.2})
+    return gui
+end
+local function folder(parent,name)
+    local f=parent:FindFirstChild(name) or Instance.new("Folder")
+    f.Name=name; f.Parent=parent; return f
+end
+
+local remotes = folder(ReplicatedStorage,"KickABallRemotes")
+local function remote(name)
+    return remotes:FindFirstChild(name) or make("RemoteEvent",remotes,{Name=name})
+end
+local KickRequest=remote("KickRequest")
+local HatchRequest=remote("HatchRequest")
+local UpgradeRequest=remote("UpgradeRequest")
+local EquipRequest=remote("EquipRequest")
+local Notify=remote("Notify")
+local Sync=remote("Sync")
+
+local function makeBall(parent, position)
+    local b=make("Part",parent,{Name="TrainingBall",Shape=Enum.PartType.Ball,Size=Vector3.new(2.4,2.4,2.4),
+        Position=position,Anchored=true,CanCollide=false,Material=Enum.Material.SmoothPlastic,
+        Color=Color3.fromRGB(255,255,255)})
+    local stripe=make("Decal",b,{Face=Enum.NormalId.Front,Texture="rbxassetid://0"})
+    return b
+end
+
+-- Generated six-zone world
+local world=workspace:FindFirstChild("KickABallWorld") or Instance.new("Folder")
+world.Name="KickABallWorld"; world.Parent=workspace
+world:ClearAllChildren()
+local zones = {
+ {name="Kickoff Island",x=0,color=Color3.fromRGB(77,190,103),cost=0,power=0,egg="Starter Egg"},
+ {name="Jungle Fields",x=420,color=Color3.fromRGB(36,133,77),cost=2500,power=20,egg="Jungle Egg"},
+ {name="Desert Arena",x=840,color=Color3.fromRGB(218,174,94),cost=25000,power=100,egg="Desert Egg"},
+ {name="Frozen Kingdom",x=1260,color=Color3.fromRGB(130,210,239),cost=250000,power=500,egg="Frozen Egg"},
+ {name="Volcano World",x=1680,color=Color3.fromRGB(190,75,47),cost=2500000,power=2500,egg="Volcano Egg"},
+ {name="Galaxy Stadium",x=2100,color=Color3.fromRGB(88,73,170),cost=25000000,power=12500,egg="Galaxy Egg"},
+}
+local zoneParts={}
+for i,z in ipairs(zones) do
+    local center=Vector3.new(z.x,0,0)
+    local ground=part(world,z.name.." Ground",Vector3.new(300,8,260),CFrame.new(center),z.color,Enum.Material.Grass)
+    ground.Position=Vector3.new(z.x,-4,0)
+    local stadium=part(world,z.name.." Pitch",Vector3.new(170,1,100),CFrame.new(z.x,.5,0),Color3.fromRGB(67,150,86),Enum.Material.Grass)
+    for side=-1,1,2 do
+        part(world,"Pitch sideline",Vector3.new(2,.3,100),CFrame.new(z.x+side*84,1.2,0),Color3.new(1,1,1))
+        part(world,"Pitch endline",Vector3.new(170,.3,2),CFrame.new(z.x,1.2,side*49),Color3.new(1,1,1))
+    end
+    part(world,"Center line",Vector3.new(2,.3,100),CFrame.new(z.x,1.2,0),Color3.new(1,1,1))
+    local spawn=make("SpawnLocation",world,{Name=z.name.." Spawn",Size=Vector3.new(12,1,12),CFrame=CFrame.new(z.x,2,90),
+        Anchored=true,Neutral=true,Transparency=.2,Color=Color3.fromRGB(255,255,255)})
+    billboard(spawn,z.name)
+    local eggPad=part(world,z.egg.." Pedestal",Vector3.new(16,2,16),CFrame.new(z.x+95,1,0),Color3.fromRGB(255,220,85),Enum.Material.Neon)
+    billboard(eggPad,z.egg.."\nE  hatch")
+    local upgrade=part(world,"Upgrade Pedestal",Vector3.new(16,2,16),CFrame.new(z.x-95,1,0),Color3.fromRGB(85,180,255),Enum.Material.Neon)
+    billboard(upgrade,"POWER UPGRADES\nU")
+    local gate=part(world,"Zone Gate "..i,Vector3.new(8,24,90),CFrame.new(z.x+210,12,0),Color3.fromRGB(255,255,255),Enum.Material.ForceField)
+    gate.Transparency=.35
+    billboard(gate, i==1 and "START" or ("UNLOCK: $"..z.cost.."\nPower "..z.power))
+    table.insert(zoneParts,{zone=z,gate=gate})
+end
+-- Decorative goal, hub sign and egg/pet display plinths
+local sign=part(world,"Welcome Sign",Vector3.new(40,18,2),CFrame.new(0,12,-115),Color3.fromRGB(28,38,65),Enum.Material.Slate)
+billboard(sign,"KICK A BALL\nJUGGLE • KICK • DISCOVER")
+for i=1,6 do
+    local x=(i-1)*420
+    for j=1,4 do
+        local tree=part(world,"Stylized Tree Trunk",Vector3.new(3,14,3),CFrame.new(x-120+(j-1)*18,7,-95),Color3.fromRGB(106,72,42),Enum.Material.Wood)
+        local crown=make("Part",world,{Name="Tree Crown",Shape=Enum.PartType.Ball,Size=Vector3.new(18,18,18),Position=tree.Position+Vector3.new(0,13,0),
+            Anchored=true,Color=zones[i].color,Material=Enum.Material.Grass})
+    end
+end
+
+local species = {
+ ["Starter Egg"]={
+  {name="Puppy",rarity="Common",weight=6000,income=1},
+  {name="Kitten",rarity="Common",weight=2600,income=2},
+  {name="Bunny",rarity="Uncommon",weight=1000,income=4},
+  {name="Fox",rarity="Rare",weight=350,income=9},
+  {name="Lion",rarity="Epic",weight=49,income=22},
+  {name="Phoenix",rarity="Legendary",weight=1,income=60}},
+ ["Jungle Egg"]={
+  {name="Toucan",rarity="Common",weight=6000,income=12},
+  {name="Capybara",rarity="Common",weight=2600,income=16},
+  {name="Tree Frog",rarity="Uncommon",weight=1000,income=25},
+  {name="Jaguar",rarity="Rare",weight=350,income=55},
+  {name="Gorilla",rarity="Epic",weight=49,income=130},
+  {name="Moss Dragon",rarity="Legendary",weight=1,income=320}},
+ ["Desert Egg"]={
+  {name="Fennec Fox",rarity="Common",weight=6000,income=90},
+  {name="Meerkat",rarity="Common",weight=2600,income=120},
+  {name="Scorpion",rarity="Uncommon",weight=1000,income=180},
+  {name="Camel",rarity="Rare",weight=350,income=400},
+  {name="Sand Cat",rarity="Epic",weight=49,income=900},
+  {name="Sphinx",rarity="Legendary",weight=1,income=2200}},
+ ["Frozen Egg"]={
+  {name="Seal",rarity="Common",weight=6000,income=600},
+  {name="Arctic Hare",rarity="Common",weight=2600,income=850},
+  {name="Penguin",rarity="Uncommon",weight=1000,income=1200},
+  {name="Polar Bear",rarity="Rare",weight=350,income=2500},
+  {name="Snow Leopard",rarity="Epic",weight=49,income=6000},
+  {name="Frost Wyvern",rarity="Legendary",weight=1,income=15000}},
+ ["Volcano Egg"]={
+  {name="Lava Lizard",rarity="Common",weight=6000,income=4500},
+  {name="Ember Ram",rarity="Common",weight=2600,income=6000},
+  {name="Magma Turtle",rarity="Uncommon",weight=1000,income=9000},
+  {name="Ash Wolf",rarity="Rare",weight=350,income=18000},
+  {name="Obsidian Golem",rarity="Epic",weight=49,income=42000},
+  {name="Inferno Phoenix",rarity="Legendary",weight=1,income=100000}},
+ ["Galaxy Egg"]={
+  {name="Moon Moth",rarity="Common",weight=6000,income=30000},
+  {name="Comet Corgi",rarity="Common",weight=2600,income=45000},
+  {name="Nebula Stingray",rarity="Uncommon",weight=1000,income=70000},
+  {name="Cosmic Tiger",rarity="Rare",weight=350,income=150000},
+  {name="Star Serpent",rarity="Epic",weight=49,income=400000},
+  {name="Celestial Elephant",rarity="Legendary",weight=1,income=900000}},
+}
+local eggPrices={["Starter Egg"]=100,["Jungle Egg"]=1500,["Desert Egg"]=15000,["Frozen Egg"]=150000,["Volcano Egg"]=1500000,["Galaxy Egg"]=15000000}
+local rarityMult={Common=1,Uncommon=1.15,Rare=1.35,Epic=1.65,Legendary=2.05,Mythic=2.55,Secret=3.2}
+local mutationMult={Normal=1,Gold=1.25,Rainbow=1.6,Big=1.2,Huge=1.5}
+local function round(n) return math.floor(n+0.5) end
+local function notify(p,msg) Notify:FireClient(p,msg) end
+
+local profiles={}
+local lastKick={}
+local function defaultData()
+ return {Cash=CONFIG.StartingCash,Power=CONFIG.StartingPower,Luck=CONFIG.StartingLuck,Zone=1,
+   Pets={},Equipped={},Upgrades={Power=0,Luck=0},TotalKicks=0,Rebirths=0}
+end
+local function load(p)
+ local data
+ local ok,res=pcall(function() return Store:GetAsync("u_"..p.UserId) end)
+ if ok and type(res)=="table" then data=res else data=defaultData() end
+ data.Cash=tonumber(data.Cash) or CONFIG.StartingCash
+ data.Power=tonumber(data.Power) or CONFIG.StartingPower
+ data.Luck=tonumber(data.Luck) or 1
+ data.Pets=type(data.Pets)=="table" and data.Pets or {}
+ data.Equipped=type(data.Equipped)=="table" and data.Equipped or {}
+ data.Upgrades=type(data.Upgrades)=="table" and data.Upgrades or {Power=0,Luck=0}
+ data.Zone=tonumber(data.Zone) or 1
+ profiles[p]=data
+end
+local function save(p)
+ local d=profiles[p]; if not d then return end
+ local ok,err=pcall(function() Store:UpdateAsync("u_"..p.UserId,function() return d end) end)
+ if not ok then warn("KickABall save failed for "..p.UserId..": "..tostring(err)) end
+end
+local function equippedIncome(d)
+ local total=0
+ for _,id in ipairs(d.Equipped) do
+  for _,pet in ipairs(d.Pets) do if pet.Id==id then total+=pet.Income end end
+ end
+ return total
+end
+local function sync(p)
+ local d=profiles[p]; if not d then return end
+ Sync:FireClient(p,{Cash=d.Cash,Power=d.Power,Luck=d.Luck,Income=equippedIncome(d),
+   Pets=d.Pets,Equipped=d.Equipped,Zone=d.Zone,TotalKicks=d.TotalKicks})
+end
+local function addCash(p,amount)
+ local d=profiles[p]; if not d then return end
+ d.Cash=math.max(0,d.Cash+amount); sync(p)
+end
+local function addPet(p,pet)
+ local d=profiles[p]; if not d then return end
+ pet.Id=game:GetService("HttpService"):GenerateGUID(false)
+ table.insert(d.Pets,pet)
+ if #d.Equipped&lt;CONFIG.PetEquipLimit then table.insert(d.Equipped,pet.Id) end
+end
+
+Players.PlayerAdded:Connect(function(p)
+ load(p)
+ local leaderstats=Instance.new("Folder"); leaderstats.Name="leaderstats"; leaderstats.Parent=p
+ local cash=Instance.new("NumberValue"); cash.Name="Cash"; cash.Parent=leaderstats
+ local power=Instance.new("NumberValue"); power.Name="Power"; power.Parent=leaderstats
+ task.spawn(function()
+  while p.Parent do
+   local d=profiles[p]; if d then cash.Value=d.Cash; power.Value=d.Power end
+   task.wait(.5)
+  end
+ end)
+ p.CharacterAdded:Connect(function(char)
+  task.wait(.25)
+  local root=char:FindFirstChild("HumanoidRootPart")
+  if root then root.CFrame=CFrame.new(0,6,75) end
+ end)
+ sync(p)
+end)
+Players.PlayerRemoving:Connect(function(p) save(p); profiles[p]=nil; lastKick[p]=nil end)
+game:BindToClose(function() for _,p in ipairs(Players:GetPlayers()) do save(p) end end)
+
+-- Ball kick action is server validated. Reward depends on power; client cannot choose reward.
+KickRequest.OnServerEvent:Connect(function(p,aim)
+ local d=profiles[p]; if not d then return end
+ local now=os.clock()
+ if lastKick[p] and now-lastKick[p]&lt;CONFIG.KickCooldown then return end
+ lastKick[p]=now
+ if typeof(aim)~="Vector3" then aim=Vector3.new(1,0,0) end
+ local char=p.Character; local root=char and char:FindFirstChild("HumanoidRootPart")
+ if not root then return end
+ local dir=aim-root.Position
+ if dir.Magnitude&lt;.01 then dir=Vector3.new(1,0,0) end
+ dir=dir.Unit
+ local reward=round(CONFIG.BaseKickReward*d.Power)
+ d.Cash+=reward
+ d.Power+=CONFIG.BaseKickPowerGain*(1+d.Upgrades.Power*.15)
+ d.TotalKicks+=1
+ local ball=makeBall(workspace,root.Position+Vector3.new(0,2,0)+dir*3)
+ ball.Anchored=false; ball.CanCollide=true
+ ball.AssemblyLinearVelocity=dir*math.min(35+d.Power*1.5,CONFIG.MaxKickDistance/2)+Vector3.new(0,18,0)
+ Debris:AddItem(ball,4)
+ sync(p)
+end)
+
+local function rollPet(egg,luck)
+ local list=species[egg]; if not list then return nil end
+ local total=0
+ for _,s in ipairs(list) do total+=s.weight end
+ -- Luck slightly boosts upper tiers without guaranteeing them.
+ local weights={}
+ for i,s in ipairs(list) do
+  local w=s.weight
+  if s.rarity=="Rare" then w*=math.min(1.5,1+(luck-1)*.025)
+  elseif s.rarity=="Epic" then w*=math.min(2,1+(luck-1)*.04)
+  elseif s.rarity=="Legendary" then w*=math.min(3,1+(luck-1)*.06) end
+  weights[i]=w
+ end
+ local sum=0; for _,w in ipairs(weights) do sum+=w end
+ local r=math.random()*sum
+ for i,s in ipairs(list) do r-=weights[i]; if r&lt;=0 then return s end end
+ return list[1]
+end
+HatchRequest.OnServerEvent:Connect(function(p,egg)
+ local d=profiles[p]; if not d or type(egg)~="string" then return end
+ local price=eggPrices[egg]; if not price or not species[egg] then return end
+ local zoneIndex=1
+ for i,z in ipairs(zones) do if z.egg==egg then zoneIndex=i end end
+ if d.Zone&lt;zoneIndex then notify(p,"Unlock this zone first!"); return end
+ if d.Cash&lt;price then notify(p,"Not enough cash!"); return end
+ d.Cash-=price
+ local s=rollPet(egg,d.Luck)
+ local mutation="Normal"
+ local mr=math.random(1,10000)
+ if mr&lt;=3 then mutation="Rainbow" elseif mr&lt;=53 then mutation="Gold" end
+ local size="Normal"
+ local sr=math.random(1,10000)
+ if sr&lt;=2 then size="Huge" elseif sr&lt;=42 then size="Big" end
+ -- rare-find rule: any mutation roll is at least Rare.
+ if (mutation~="Normal" or size~="Normal") and (s.rarity=="Common" or s.rarity=="Uncommon") then
+  repeat s=rollPet(egg,d.Luck) until s.rarity~="Common" and s.rarity~="Uncommon"
+ end
+ local income=round(s.income*(rarityMult[s.rarity] or 1)*(mutationMult[mutation] or 1)*(mutationMult[size] or 1))
+ addPet(p,{Name=s.name,Rarity=s.rarity,Mutation=mutation,Size=size,Income=income,BaseIncome=s.income,SpeciesEgg=egg})
+ notify(p,("DISCOVERED %s %s %s! +$%s/s"):format(mutation,size,s.name,income))
+ sync(p)
+end)
+
+UpgradeRequest.OnServerEvent:Connect(function(p,kind)
+ local d=profiles[p]; if not d then return end
+ if kind=="Power" then
+  local level=d.Upgrades.Power or 0; local cost=round(100*(1.55^level))
+  if d.Cash&lt;cost then notify(p,"Need $"..cost); return end
+  d.Cash-=cost; d.Upgrades.Power=level+1; d.Power*=1.18
+ elseif kind=="Luck" then
+  local level=d.Upgrades.Luck or 0; local cost=round(250*(1.8^level))
+  if d.Cash&lt;cost then notify(p,"Need $"..cost); return end
+  d.Cash-=cost; d.Upgrades.Luck=level+1; d.Luck+=.25
+ else return end
+ sync(p)
+end)
+EquipRequest.OnServerEvent:Connect(function(p,id)
+ local d=profiles[p]; if not d or type(id)~="string" then return end
+ local found=false; for _,pet in ipairs(d.Pets) do if pet.Id==id then found=true end end
+ if not found then return end
+ for i,v in ipairs(d.Equipped) do if v==id then table.remove(d.Equipped,i); sync(p); return end end
+ if #d.Equipped&gt;=CONFIG.PetEquipLimit then notify(p,"Equip limit reached"); return end
+ table.insert(d.Equipped,id); sync(p)
+end)
+
+-- Zone unlock prompts. Each gate is a server-side proximity interaction.
+for i,entry in ipairs(zoneParts) do
+ if i&gt;1 then
+  local prompt=make("ProximityPrompt",entry.gate,{ActionText="Unlock Zone",ObjectText=entry.zone.name,HoldDuration=1,MaxActivationDistance=14})
+  prompt.Triggered:Connect(function(p)
+   local d=profiles[p]; if not d or d.Zone&gt;=i then return end
+   if d.Zone~=i-1 then notify(p,"Unlock the previous zone first!"); return end
+   if d.Cash&lt;entry.zone.cost or d.Power&lt;entry.zone.power then
+    notify(p,("Need $%s and %s power"):format(entry.zone.cost,entry.zone.power)); return
+   end
+   d.Cash-=entry.zone.cost; d.Zone=i; entry.gate.Transparency=1; entry.gate.CanCollide=false
+   notify(p,"Unlocked "..entry.zone.name.."!"); sync(p)
+  end)
+ end
+end
+
+-- Passive income tick, server-authoritative.
+task.spawn(function()
+ while true do
+  task.wait(1)
+  for p,d in pairs(profiles) do
+   if p.Parent then
+    local income=equippedIncome(d)
+    if income&gt;0 then d.Cash+=income; sync(p) end
+   end
+  end
+ end
+end)
+task.spawn(function()
+ while true do task.wait(CONFIG.AutosaveSeconds); for _,p in ipairs(Players:GetPlayers()) do save(p) end end
+end)
+</ProtectedString><bool name="Disabled">false</bool></Properties></Item></Item><Item class="StarterPlayer"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript"><Properties><string name="Name">KickABallClient</string><ProtectedString name="Source">-- Kick A Ball client controls and HUD
+-- Place in StarterPlayer &gt; StarterPlayerScripts as LocalScript named KickABallClient.
+
+local Players=game:GetService("Players")
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local UserInputService=game:GetService("UserInputService")
+local player=Players.LocalPlayer
+local remotes=ReplicatedStorage:WaitForChild("KickABallRemotes")
+local KickRequest=remotes:WaitForChild("KickRequest")
+local HatchRequest=remotes:WaitForChild("HatchRequest")
+local UpgradeRequest=remotes:WaitForChild("UpgradeRequest")
+local EquipRequest=remotes:WaitForChild("EquipRequest")
+local Notify=remotes:WaitForChild("Notify")
+local Sync=remotes:WaitForChild("Sync")
+
+local gui=Instance.new("ScreenGui"); gui.Name="KickABallHUD"; gui.ResetOnSpawn=false; gui.Parent=player:WaitForChild("PlayerGui")
+local function label(parent,name,text,pos,size)
+ local l=Instance.new("TextLabel"); l.Name=name; l.Text=text; l.Position=pos; l.Size=size
+ l.BackgroundColor3=Color3.fromRGB(25,31,48); l.BackgroundTransparency=.12
+ l.TextColor3=Color3.new(1,1,1); l.Font=Enum.Font.GothamBold; l.TextScaled=true
+ l.Parent=parent; Instance.new("UICorner",l).CornerRadius=UDim.new(0,10)
+ return l
+end
+local function button(parent,name,text,pos,size,callback)
+ local b=Instance.new("TextButton"); b.Name=name; b.Text=text; b.Position=pos; b.Size=size
+ b.BackgroundColor3=Color3.fromRGB(48,120,210); b.TextColor3=Color3.new(1,1,1)
+ b.Font=Enum.Font.GothamBlack; b.TextScaled=true; b.Parent=parent
+ Instance.new("UICorner",b).CornerRadius=UDim.new(0,10); b.Activated:Connect(callback); return b
+end
+local stats=label(gui,"Stats","$100 | Power 1 | $0/s",UDim2.fromOffset(14,14),UDim2.fromOffset(330,48))
+local toast=label(gui,"Toast","",UDim2.new(.5,-180,0,18),UDim2.fromOffset(360,48)); toast.Visible=false
+local kick=button(gui,"KickButton","⚽ KICK",UDim2.new(.5,-100,1,-105),UDim2.fromOffset(200,72),function()
+ local char=player.Character; local root=char and char:FindFirstChild("HumanoidRootPart")
+ if root then
+  local camera=workspace.CurrentCamera
+  KickRequest:FireServer(camera.CFrame.Position+camera.CFrame.LookVector*100)
+ end
+end)
+local eggPanel=Instance.new("Frame"); eggPanel.Name="EggPanel"; eggPanel.Position=UDim2.new(1,-230,0,75); eggPanel.Size=UDim2.fromOffset(215,250)
+eggPanel.BackgroundColor3=Color3.fromRGB(25,31,48); eggPanel.Parent=gui; Instance.new("UICorner",eggPanel).CornerRadius=UDim.new(0,12)
+label(eggPanel,"EggTitle","EGGS  •  E",UDim2.fromOffset(8,6),UDim2.fromOffset(199,35))
+local eggs={"Starter Egg","Jungle Egg","Desert Egg","Frozen Egg","Volcano Egg","Galaxy Egg"}
+local prices={100,1500,15000,150000,1500000,15000000}
+for i,egg in ipairs(eggs) do
+ button(eggPanel,"Egg"..i,egg.."  $"..prices[i],UDim2.fromOffset(8,44+(i-1)*33),UDim2.fromOffset(199,29),function() HatchRequest:FireServer(egg) end)
+end
+local upgradePanel=Instance.new("Frame"); upgradePanel.Name="UpgradePanel"; upgradePanel.Position=UDim2.new(0,14,0,75); upgradePanel.Size=UDim2.fromOffset(205,125)
+upgradePanel.BackgroundColor3=Color3.fromRGB(25,31,48); upgradePanel.Parent=gui; Instance.new("UICorner",upgradePanel).CornerRadius=UDim.new(0,12)
+label(upgradePanel,"UpgradeTitle","UPGRADES  •  U",UDim2.fromOffset(8,5),UDim2.fromOffset(189,32))
+button(upgradePanel,"PowerUpgrade","POWER UPGRADE",UDim2.fromOffset(8,43),UDim2.fromOffset(189,32),function() UpgradeRequest:FireServer("Power") end)
+button(upgradePanel,"LuckUpgrade","LUCK UPGRADE",UDim2.fromOffset(8,81),UDim2.fromOffset(189,32),function() UpgradeRequest:FireServer("Luck") end)
+local petPanel=Instance.new("Frame"); petPanel.Name="PetPanel"; petPanel.Position=UDim2.new(0,14,1,-185); petPanel.Size=UDim2.fromOffset(270,115)
+petPanel.BackgroundColor3=Color3.fromRGB(25,31,48); petPanel.Parent=gui; Instance.new("UICorner",petPanel).CornerRadius=UDim.new(0,12)
+label(petPanel,"PetTitle","YOUR ANIMALS",UDim2.fromOffset(8,5),UDim2.fromOffset(254,30))
+local petText=label(petPanel,"PetList","No animals yet",UDim2.fromOffset(8,40),UDim2.fromOffset(254,66)); petText.TextWrapped=true
+local function kickAction()
+ local char=player.Character; local root=char and char:FindFirstChild("HumanoidRootPart")
+ if root then KickRequest:FireServer(root.Position+root.CFrame.LookVector*100) end
+end
+UserInputService.InputBegan:Connect(function(input,processed)
+ if processed then return end
+ if input.KeyCode==Enum.KeyCode.Space then kickAction()
+ elseif input.KeyCode==Enum.KeyCode.E then HatchRequest:FireServer("Starter Egg")
+ elseif input.KeyCode==Enum.KeyCode.U then UpgradeRequest:FireServer("Power") end
+end)
+Sync.OnClientEvent:Connect(function(data)
+ stats.Text=("$%s  |  Power %s  |  $%s/s"):format(math.floor(data.Cash or 0),math.floor(data.Power or 1),math.floor(data.Income or 0))
+ local names={}
+ for _,pet in ipairs(data.Pets or {}) do
+  table.insert(names,pet.Mutation.." "..pet.Size.." "..pet.Name.." ($"..pet.Income.."/s)")
+ end
+ petText.Text=#names&gt;0 and table.concat(names,"\n") or "No animals yet"
+end)
+Notify.OnClientEvent:Connect(function(message)
+ toast.Text=tostring(message); toast.Visible=true
+ task.delay(3,function() toast.Visible=false end)
+end)
+</ProtectedString><bool name="Disabled">false</bool></Properties></Item></Item></Item><Item class="ReplicatedStorage"><Properties><string name="Name">ReplicatedStorage</string></Properties></Item><Item class="Lighting"><Properties><string name="Name">Lighting</string></Properties></Item>
+</Item>
+</roblox>
